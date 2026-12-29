@@ -23,7 +23,9 @@ export function telegramBotMenuCommand(
   return text ? (BUTTON_COMMANDS.get(text) ?? null) : null;
 }
 
-export function telegramBotMenuKeyboard(): Record<string, unknown> {
+export function telegramBotMenuKeyboard(
+  isOwner = false,
+): Record<string, unknown> {
   return {
     keyboard: [
       [
@@ -37,7 +39,7 @@ export function telegramBotMenuKeyboard(): Record<string, unknown> {
       [{ text: TELEGRAM_BOT_MENU_BUTTONS.chatId }],
       [
         { text: TELEGRAM_BOT_MENU_BUTTONS.runtimeSettings },
-        { text: TELEGRAM_BOT_MENU_BUTTONS.openInbox },
+        ...(isOwner ? [{ text: TELEGRAM_BOT_MENU_BUTTONS.openInbox }] : []),
       ],
     ],
     resize_keyboard: true,

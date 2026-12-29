@@ -512,7 +512,9 @@ async function sendMessage(
   return telegramCall<TelegramMessage>("sendMessage", {
     chat_id: chatId,
     text,
-    reply_markup: replyMarkup ?? telegramBotMenuKeyboard(),
+    reply_markup:
+      replyMarkup ??
+      telegramBotMenuKeyboard(isOwnerInboxChat("private", chatId)),
     disable_web_page_preview: true,
     ...(replyToMessageId === undefined
       ? {}
@@ -866,7 +868,9 @@ async function prepareVideo(
     const status = await sendMessage(
       message.chat.id,
       `Preparing your video${reportedSize}${reportedDuration}. Compression starts after you choose a resolution; I’ll estimate the time as it encodes.`,
-      telegramBotMenuKeyboard(),
+      telegramBotMenuKeyboard(
+        isOwnerInboxChat(message.chat.type, message.chat.id),
+      ),
       message.message_id,
     );
     rememberTelegramStatusMessage(preparation, status.message_id);
@@ -1465,7 +1469,7 @@ function isOwnerInboxChat(
 }
 
 function ownerInboxKeyboard(): Record<string, unknown> {
-  return telegramBotMenuKeyboard();
+  return telegramBotMenuKeyboard(true);
 }
 
 async function handleInboxCallback(
@@ -1674,26 +1678,15 @@ async function handleMessage(
     await sendMessage(
       message.chat.id,
       [
-        `Send me a Telegram video upload up to ${videoLimits.maxTelegramUploadSizeLabel}, paste a direct public video-file link up to ${videoLimits.maxInputSizeLabel}, or send a supported public video page link up to ${videoLimits.maxInputSizeLabel}.`,
-        "Send a public ZIP download link and I’ll return the archive unchanged. Extract the video and send it back here to compress. ZIP files must fit Telegram’s document limit.",
-        "Public page extraction uses yt-dlp. Common examples include YouTube, TikTok, Instagram, Facebook, X, Reddit, and Vimeo, but support varies by site and extractor version. Direct HLS/DASH manifest links are handled by yt-dlp.",
-        "A Netscape-format cookies file can help with content your signed-in account is allowed to view. Cookies are sensitive; never send them in chat. Private or login-only content still needs authorized access, and DRM-protected streams are not supported.",
-        "Some sites temporarily rate-limit downloads or change their extractors. The bot reports those separately from login-required, geo-restricted, and unsupported pages.",
-        "The bot shows the original dimensions, then offers same-resolution compression and lower output sizes. Same-resolution results are sent only when they are smaller than the source.",
-        "",
-        "Use the Status button to check downloads, prepared videos, and compression. Cancel waiting removes the next waiting item; Stop active stops the current compression.",
-        "The original file size stays visible while compressing; the estimated countdown updates using this video’s actual encoding speed.",
-        "The compressed file is returned here and must fit Telegram's 1.9 GB delivery limit.",
-        "Use /results to list your recent compressed videos and /resend 1 to send a saved result again. Saved results are kept for up to 7 days, with up to 10 per user.",
-        "Sending the same upload or link again in this chat will not start a second job. If a saved result exists here, the bot resends it instead.",
-        "Each compressed video replies to the original upload or link, so you can match results when processing several at once.",
-        `Compression is one video at a time; up to ${MAX_WAITING_COMPRESSIONS} videos can wait in the queue, with a maximum of ${MAX_OUTSTANDING_VIDEOS} active, queued, preparing, or prepared videos total. Each person can submit up to ${MAX_VIDEO_SUBMISSIONS_PER_USER_PER_HOUR} videos per hour and ${MAX_VIDEO_SUBMISSIONS_PER_USER_PER_DAY} per day.`,
-        "When the owner inbox is enabled, the bot keeps up to 1,000 recent private messages (text/captions and basic sender or attachment details) so the owner can review and reply. Media files are not copied into the inbox; avoid sending sensitive information.",
-        "Use Chat ID in a private chat to get its ID for restart notifications.",
-        "Runtime settings and Open inbox are visible in the menu, but only the configured owner chat can use them.",
-        "Buttons are the main controls. Existing slash commands remain available as typed fallbacks.",
+        `Send a video (up to ${videoLimits.maxTelegramUploadSizeLabel}) or a public video link (up to ${videoLimits.maxInputSizeLabel}) to compress it. Public ZIP links are returned unchanged.`,
+        "Use Status to track jobs, Cancel waiting to remove the next queued video, or Stop active to stop the current compression.",
+        "Results are returned here. Use /results to list saved videos or /resend <number> to send one again.",
+        "When enabled, the owner inbox can store your private text/captions and basic attachment details for review; avoid sending sensitive information.",
+        "Only send content you’re authorized to access. Never send cookies or other sensitive information.",
       ].join("\n"),
-      telegramBotMenuKeyboard(),
+      telegramBotMenuKeyboard(
+        isOwnerInboxChat(message.chat.type, message.chat.id),
+      ),
     );
     return;
   }

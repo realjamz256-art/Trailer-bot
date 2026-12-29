@@ -35,11 +35,24 @@ test("maps the reply-keyboard buttons to their existing command handlers", () =>
   assert.equal(telegramBotMenuCommand("640p"), null);
 });
 
-test("shows the same command buttons to every user", () => {
+test("shows the inbox button only in the owner menu", () => {
   const menu = telegramBotMenuKeyboard();
+  const ownerMenu = telegramBotMenuKeyboard(true);
   const buttonTexts = menu.keyboard.flat().map((button) => button.text);
+  const ownerButtonTexts = ownerMenu.keyboard
+    .flat()
+    .map((button) => button.text);
 
   assert.equal(menu.is_persistent, true);
   assert.equal(menu.resize_keyboard, true);
-  assert.deepEqual(buttonTexts, Object.values(TELEGRAM_BOT_MENU_BUTTONS));
+  assert.deepEqual(
+    buttonTexts,
+    Object.values(TELEGRAM_BOT_MENU_BUTTONS).filter(
+      (text) => text !== TELEGRAM_BOT_MENU_BUTTONS.openInbox,
+    ),
+  );
+  assert.deepEqual(
+    ownerButtonTexts,
+    Object.values(TELEGRAM_BOT_MENU_BUTTONS),
+  );
 });
