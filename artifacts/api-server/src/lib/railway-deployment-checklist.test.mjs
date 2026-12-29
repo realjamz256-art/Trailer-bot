@@ -51,6 +51,7 @@ test("shows runtime values but never credential values", () => {
   assert.match(message, /NODE_ENV: production/);
   assert.match(message, /LOG_LEVEL: warn/);
   assert.match(message, /ENABLE_SCENE_CLEANING: true/);
+  assert.match(message, /VIDEO_ENCODING_PRESET: veryfast/u);
   assert.match(
     message,
     /TELEGRAM_WEBHOOK_URL: https:\/\/bot\.example\/telegram\/webhook/,
@@ -80,6 +81,14 @@ test("shows defaults and missing runtime values clearly", () => {
   assert.match(message, /NODE_ENV: \(not set\)/);
   assert.match(message, /LOG_LEVEL: info \(application default\)/);
   assert.match(message, /ENABLE_SCENE_CLEANING: false \(disabled by default\)/);
+  assert.match(
+    message,
+    /VIDEO_ENCODING_PRESET: veryfast \(application default\)/u,
+  );
+  assert.match(
+    message,
+    /VIDEO_COMPRESSION_CRF_LEVELS: 28,32,36 \(application default\)/u,
+  );
   assert.match(message, /TELEGRAM_RESTART_NOTIFICATION_CHAT_ID: \(not set\)/);
   assert.match(message, /only one service should poll this bot token/);
 });

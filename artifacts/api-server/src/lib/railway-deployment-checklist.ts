@@ -1,4 +1,8 @@
 import { parseRestartNotificationChatId } from "./restart-notification.ts";
+import {
+  DEFAULT_COMPRESSION_CRF_LEVELS,
+  DEFAULT_VIDEO_ENCODING_PRESET,
+} from "./video-quality-config.ts";
 
 type DeploymentEnvironment = Record<string, string | undefined>;
 
@@ -63,10 +67,15 @@ export function buildRailwayDeploymentChecklist(
       "ENABLE_SCENE_CLEANING",
       "false (disabled by default)",
     )}`,
+    `VIDEO_ENCODING_PRESET: ${settingValue(
+      env,
+      "VIDEO_ENCODING_PRESET",
+      `${DEFAULT_VIDEO_ENCODING_PRESET} (application default)`,
+    )}`,
     `VIDEO_COMPRESSION_CRF_LEVELS: ${settingValue(
       env,
       "VIDEO_COMPRESSION_CRF_LEVELS",
-      "27,31,35,38 (application default)",
+      `${DEFAULT_COMPRESSION_CRF_LEVELS.join(",")} (application default)`,
     )}`,
     `VIDEO_SAME_RESOLUTION_CRF_LEVELS: ${settingValue(
       env,

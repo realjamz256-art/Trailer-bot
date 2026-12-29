@@ -1,7 +1,21 @@
-export const DEFAULT_COMPRESSION_CRF_LEVELS = [27, 31, 35, 38] as const;
+export const DEFAULT_COMPRESSION_CRF_LEVELS = [28, 32, 36] as const;
+export const DEFAULT_VIDEO_ENCODING_PRESET = "veryfast" as const;
 const MIN_CRF = 18;
 const MAX_CRF = 40;
 const MAX_CRF_LEVELS = 8;
+const VIDEO_ENCODING_PRESETS = [
+  "ultrafast",
+  "superfast",
+  "veryfast",
+  "faster",
+  "fast",
+  "medium",
+  "slow",
+  "slower",
+  "veryslow",
+] as const;
+
+export type VideoEncodingPreset = (typeof VIDEO_ENCODING_PRESETS)[number];
 
 export function parseCrfLevels(
   value: string | undefined,
@@ -31,4 +45,17 @@ export function parseCrfLevels(
   }
 
   return levels;
+}
+
+export function parseVideoEncodingPreset(
+  value: string | undefined,
+): VideoEncodingPreset {
+  const preset = value?.trim().toLowerCase();
+  if (!preset) return DEFAULT_VIDEO_ENCODING_PRESET;
+  for (const allowedPreset of VIDEO_ENCODING_PRESETS) {
+    if (allowedPreset === preset) return allowedPreset;
+  }
+  throw new Error(
+    `VIDEO_ENCODING_PRESET must be one of: ${VIDEO_ENCODING_PRESETS.join(", ")}.`,
+  );
 }

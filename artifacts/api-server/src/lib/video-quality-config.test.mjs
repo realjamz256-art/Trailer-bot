@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   DEFAULT_COMPRESSION_CRF_LEVELS,
   parseCrfLevels,
+  parseVideoEncodingPreset,
 } from "./video-quality-config.ts";
 
 test("uses the supplied defaults when CRF configuration is empty", () => {
@@ -18,4 +19,13 @@ test("rejects malformed, unordered, or out-of-range CRF ladders", () => {
   for (const value of ["24", "24,24", "28,24", "17,30", "24,41", "x,32"]) {
     assert.throws(() => parseCrfLevels(value), /CRF levels/u);
   }
+});
+
+test("defaults to veryfast and accepts supported x264 presets", () => {
+  assert.equal(parseVideoEncodingPreset(undefined), "veryfast");
+  assert.equal(parseVideoEncodingPreset(" faster "), "faster");
+  assert.throws(
+    () => parseVideoEncodingPreset("not-a-preset"),
+    /VIDEO_ENCODING_PRESET/u,
+  );
 });

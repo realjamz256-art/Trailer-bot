@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_COMPRESSION_CRF_LEVELS,
   parseCrfLevels,
+  parseVideoEncodingPreset,
 } from "./video-quality-config.ts";
 
 const MAX_COMPRESSION_DURATION_MS = 12 * 60 * 60 * 1_000;
@@ -84,7 +85,9 @@ export const SAME_RESOLUTION_COMPRESSION_CRF_LEVELS = parseCrfLevels(
   process.env["VIDEO_SAME_RESOLUTION_CRF_LEVELS"],
   COMPRESSION_CRF_LEVELS,
 );
-export const VIDEO_ENCODING_PRESET = "fast" as const;
+export const VIDEO_ENCODING_PRESET = parseVideoEncodingPreset(
+  process.env["VIDEO_ENCODING_PRESET"],
+);
 
 export function isTelegramOutputWithinLimit(outputBytes: number): boolean {
   return (
@@ -517,7 +520,7 @@ async function encodeCheckpointedSegments(options: {
             "-crf",
             String(crf),
             "-threads",
-            "2",
+            "0",
             "-pix_fmt",
             "yuv420p",
             "-x264-params",
@@ -1024,7 +1027,7 @@ export async function compressVideo(options: {
           "-crf",
           String(crf),
           "-threads",
-          "2",
+          "0",
           "-pix_fmt",
           "yuv420p",
           ...activeAudioCodecArgs,
