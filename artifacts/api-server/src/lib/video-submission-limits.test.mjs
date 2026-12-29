@@ -8,7 +8,7 @@ import {
   VIDEO_SUBMISSION_WINDOW_MS,
 } from "./video-submission-limits.ts";
 
-test("limits each user to six submissions in a rolling hour", () => {
+test("limits each user to ten submissions in a rolling hour", () => {
   const submissions = new Map();
   const now = 1_000_000;
 

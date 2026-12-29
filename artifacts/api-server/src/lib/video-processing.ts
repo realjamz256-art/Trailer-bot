@@ -1,5 +1,15 @@
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { stat, unlink } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import path from "node:path";
 import { isAbsolute } from "node:path";
 import {
   buildSceneRemovalFilters,
@@ -15,6 +25,10 @@ import {
   TELEGRAM_UPLOAD_INPUT_LIMIT_LABEL,
   VIDEO_INPUT_LIMIT_LABEL,
 } from "./video-limits.ts";
+import {
+  DEFAULT_COMPRESSION_CRF_LEVELS,
+  parseCrfLevels,
+} from "./video-quality-config.ts";
 
 const MAX_COMPRESSION_DURATION_MS = 12 * 60 * 60 * 1_000;
 const MAX_PROBE_DURATION_MS = 5 * 60 * 1_000;
@@ -62,8 +76,14 @@ export type VideoInfo = {
   durationSeconds: number;
 };
 
-export const COMPRESSION_CRF_LEVELS = [27, 31, 35, 38] as const;
-export const SAME_RESOLUTION_COMPRESSION_CRF_LEVELS = COMPRESSION_CRF_LEVELS;
+export const COMPRESSION_CRF_LEVELS = parseCrfLevels(
+  process.env["VIDEO_COMPRESSION_CRF_LEVELS"],
+  DEFAULT_COMPRESSION_CRF_LEVELS,
+);
+export const SAME_RESOLUTION_COMPRESSION_CRF_LEVELS = parseCrfLevels(
+  process.env["VIDEO_SAME_RESOLUTION_CRF_LEVELS"],
+  COMPRESSION_CRF_LEVELS,
+);
 export const VIDEO_ENCODING_PRESET = "fast" as const;
 
 export function isTelegramOutputWithinLimit(outputBytes: number): boolean {
@@ -255,6 +275,398 @@ function runProcess(
   });
 }
 
+type SegmentCheckpoint = {
+  version: 1;
+  fingerprint: string;
+  attempt: number;
+  nextSegment: number;
+};
+
+const CHECKPOINT_SEGMENT_SECONDS = 60;
+
+async function readSegmentCheckpoint(
+  checkpointPath: string,
+): Promise<SegmentCheckpoint | null> {
+  const contents = await readFile(checkpointPath, "utf8").catch(
+    (error: unknown) => {
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        return null;
+      }
+      throw error;
+    },
+  );
+  if (!contents) return null;
+  try {
+    const parsed: unknown = JSON.parse(contents);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("version" in parsed) ||
+      parsed.version !== 1 ||
+      !("fingerprint" in parsed) ||
+      typeof parsed.fingerprint !== "string" ||
+      !("attempt" in parsed) ||
+      !Number.isSafeInteger(parsed.attempt) ||
+      !("nextSegment" in parsed) ||
+      !Number.isSafeInteger(parsed.nextSegment)
+    ) {
+      return null;
+    }
+    return parsed as SegmentCheckpoint;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSegmentCheckpoint(
+  checkpointPath: string,
+  checkpoint: SegmentCheckpoint,
+): Promise<void> {
+  const temporaryPath = `${checkpointPath}.${randomUUID()}.tmp`;
+  await writeFile(temporaryPath, JSON.stringify(checkpoint), {
+    mode: 0o600,
+  });
+  await rename(temporaryPath, checkpointPath);
+}
+
+function getSegmentRanges(durationSeconds: number): Array<{
+  start: number;
+  end: number;
+}> {
+  const segments: Array<{ start: number; end: number }> = [];
+  for (
+    let start = 0;
+    start < durationSeconds;
+    start += CHECKPOINT_SEGMENT_SECONDS
+  ) {
+    segments.push({
+      start,
+      end: Math.min(durationSeconds, start + CHECKPOINT_SEGMENT_SECONDS),
+    });
+  }
+  return segments;
+}
+
+async function encodeCheckpointedSegments(options: {
+  inputPath: string;
+  outputPath: string;
+  checkpointDirectory: string;
+  sourceSize: number;
+  sourceModifiedAt: number;
+  sourceInfo: VideoInfo;
+  resolution: VideoResolution;
+  crfLevels: readonly number[];
+  scaleFilter: string;
+  audioCodecArgs: string[];
+  sceneRemovalPlan: SceneRemovalPlan | null;
+  sceneAudioFilter: string | null;
+  onProcess: (child: ChildProcess | null) => void;
+  onProgress: (progress: CompressionProgress) => void;
+  isCancelled?: () => boolean;
+  remainingProcessingTime: () => number;
+}): Promise<number> {
+  const segments = getSegmentRanges(options.sourceInfo.durationSeconds);
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        sourceSize: options.sourceSize,
+        sourceModifiedAt: options.sourceModifiedAt,
+        inputPath: options.inputPath,
+        width: options.sourceInfo.width,
+        height: options.sourceInfo.height,
+        durationSeconds: options.sourceInfo.durationSeconds,
+        resolution: options.resolution,
+        crfLevels: options.crfLevels,
+        sceneRemovalPlan: options.sceneRemovalPlan,
+      }),
+    )
+    .digest("hex");
+  const checkpointPath = path.join(
+    options.checkpointDirectory,
+    "checkpoint.json",
+  );
+
+  await mkdir(options.checkpointDirectory, { recursive: true });
+  let checkpoint = await readSegmentCheckpoint(checkpointPath);
+  if (
+    !checkpoint ||
+    checkpoint.fingerprint !== fingerprint ||
+    checkpoint.attempt < 0 ||
+    checkpoint.attempt >= options.crfLevels.length ||
+    checkpoint.nextSegment < 0 ||
+    checkpoint.nextSegment > segments.length
+  ) {
+    await rm(options.checkpointDirectory, { recursive: true, force: true });
+    await mkdir(options.checkpointDirectory, { recursive: true });
+    checkpoint = {
+      version: 1,
+      fingerprint,
+      attempt: 0,
+      nextSegment: 0,
+    };
+    await writeSegmentCheckpoint(checkpointPath, checkpoint);
+  }
+
+  let lastEncodedBytes = 0;
+  for (
+    let attempt = checkpoint.attempt;
+    attempt < options.crfLevels.length;
+    attempt += 1
+  ) {
+    const crf = options.crfLevels[attempt];
+    if (crf === undefined) break;
+    const attemptDirectory = path.join(
+      options.checkpointDirectory,
+      `crf-${attempt}`,
+    );
+    await mkdir(attemptDirectory, { recursive: true });
+    let nextSegment: number =
+      attempt === checkpoint.attempt ? checkpoint.nextSegment : 0;
+
+    for (let index = 0; index <= nextSegment; index += 1) {
+      const completedSegment = path.join(
+        attemptDirectory,
+        `segment-${String(index).padStart(5, "0")}.mp4`,
+      );
+      const metadata = await stat(completedSegment).catch(() => null);
+      if (!metadata?.isFile() || metadata.size === 0) {
+        nextSegment = index;
+        break;
+      }
+      nextSegment = index + 1;
+    }
+    if (
+      nextSegment !== checkpoint.nextSegment ||
+      attempt !== checkpoint.attempt
+    ) {
+      checkpoint = {
+        version: 1,
+        fingerprint,
+        attempt,
+        nextSegment,
+      };
+      await writeSegmentCheckpoint(checkpointPath, checkpoint);
+    }
+
+    for (let index: number = nextSegment; index < segments.length; index += 1) {
+      if (options.isCancelled?.()) {
+        throw new VideoProcessingError(
+          "Compression was cancelled.",
+          "cancelled",
+        );
+      }
+      const segment = segments[index];
+      if (!segment) continue;
+      const segmentPath = path.join(
+        attemptDirectory,
+        `segment-${String(index).padStart(5, "0")}.mp4`,
+      );
+      const partialSegmentPath = path.join(
+        attemptDirectory,
+        `segment-${String(index).padStart(5, "0")}.partial.mp4`,
+      );
+      await unlink(partialSegmentPath).catch(() => undefined);
+      const localSceneIntervals =
+        options.sceneRemovalPlan?.intervals.flatMap((interval) => {
+          const startSeconds = Math.max(interval.startSeconds, segment.start);
+          const endSeconds = Math.min(interval.endSeconds, segment.end);
+          return endSeconds > startSeconds
+            ? [
+                {
+                  startSeconds: startSeconds - segment.start,
+                  endSeconds: endSeconds - segment.start,
+                },
+              ]
+            : [];
+        }) ?? [];
+      const localSceneFilters =
+        localSceneIntervals.length > 0
+          ? buildSceneRemovalFilters(localSceneIntervals)
+          : null;
+      const videoFilter = localSceneFilters
+        ? `${options.scaleFilter},${localSceneFilters.video}`
+        : options.scaleFilter;
+      try {
+        await runProcess(
+          "ffmpeg",
+          [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-ss",
+            segment.start.toFixed(6),
+            "-i",
+            options.inputPath,
+            "-t",
+            (segment.end - segment.start).toFixed(6),
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            videoFilter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            VIDEO_ENCODING_PRESET,
+            "-crf",
+            String(crf),
+            "-threads",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+            "-x264-params",
+            "open-gop=0",
+            "-force_key_frames",
+            "0",
+            "-movflags",
+            "+faststart",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            partialSegmentPath,
+          ],
+          (child) => options.onProcess(child),
+          (seconds) => {
+            const videoSeconds = Math.min(
+              options.sourceInfo.durationSeconds,
+              segment.start + seconds,
+            );
+            options.onProgress({
+              attempt: attempt + 1,
+              totalAttempts: options.crfLevels.length,
+              fraction: videoSeconds / options.sourceInfo.durationSeconds,
+              videoSeconds,
+              durationSeconds: options.sourceInfo.durationSeconds,
+            });
+          },
+          options.remainingProcessingTime(),
+        );
+        await rename(partialSegmentPath, segmentPath);
+      } catch (error) {
+        await unlink(partialSegmentPath).catch(() => undefined);
+        throw error;
+      }
+      checkpoint = {
+        version: 1,
+        fingerprint,
+        attempt,
+        nextSegment: index + 1,
+      };
+      await writeSegmentCheckpoint(checkpointPath, checkpoint);
+    }
+
+    const segmentManifest = path.join(attemptDirectory, "segments.ffconcat");
+    const segmentLines = segments.map((_, index) => {
+      const segmentPath = path.join(
+        attemptDirectory,
+        `segment-${String(index).padStart(5, "0")}.mp4`,
+      );
+      return `file '${segmentPath.replaceAll("'", "'\\''")}'`;
+    });
+    await writeFile(
+      segmentManifest,
+      `ffconcat version 1.0\n${segmentLines.join("\n")}\n`,
+      { mode: 0o600 },
+    );
+    await unlink(options.outputPath).catch(() => undefined);
+    const activeAudioCodecArgs = options.sceneAudioFilter
+      ? ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+      : options.audioCodecArgs;
+    const muxOutput = async (audioCodecArgs: string[]): Promise<void> => {
+      await unlink(options.outputPath).catch(() => undefined);
+      await runProcess(
+        "ffmpeg",
+        [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-nostdin",
+          "-y",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          segmentManifest,
+          "-i",
+          options.inputPath,
+          "-map",
+          "0:v:0",
+          "-map",
+          "1:a:0?",
+          "-c:v",
+          "copy",
+          ...(options.sceneAudioFilter
+            ? ["-af", options.sceneAudioFilter]
+            : []),
+          ...audioCodecArgs,
+          "-movflags",
+          "+faststart",
+          "-progress",
+          "pipe:1",
+          "-nostats",
+          options.outputPath,
+        ],
+        (child) => options.onProcess(child),
+        (seconds) => {
+          options.onProgress({
+            attempt: attempt + 1,
+            totalAttempts: options.crfLevels.length,
+            fraction: Math.min(1, seconds / options.sourceInfo.durationSeconds),
+            videoSeconds: Math.min(options.sourceInfo.durationSeconds, seconds),
+            durationSeconds: options.sourceInfo.durationSeconds,
+          });
+        },
+        options.remainingProcessingTime(),
+      );
+    };
+    try {
+      await muxOutput(activeAudioCodecArgs);
+    } catch (error) {
+      if (options.sceneAudioFilter || activeAudioCodecArgs[1] !== "copy") {
+        throw error;
+      }
+      await muxOutput(["-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
+    }
+
+    lastEncodedBytes = (await stat(options.outputPath)).size;
+    if (
+      lastEncodedBytes < options.sourceSize &&
+      isTelegramOutputWithinLimit(lastEncodedBytes)
+    ) {
+      return lastEncodedBytes;
+    }
+    await unlink(options.outputPath).catch(() => undefined);
+    if (attempt + 1 < options.crfLevels.length) {
+      await rm(attemptDirectory, { recursive: true, force: true });
+      checkpoint = {
+        version: 1,
+        fingerprint,
+        attempt: attempt + 1,
+        nextSegment: 0,
+      };
+      await writeSegmentCheckpoint(checkpointPath, checkpoint);
+    }
+  }
+
+  if (lastEncodedBytes >= options.sourceSize) {
+    throw new VideoProcessingError(
+      "No smaller compressed file was found at this size. Try a lower resolution or custom size.",
+      "output_not_smaller",
+    );
+  }
+  throw new VideoProcessingError(
+    "The compressed video is still too large to send through Telegram. Try a lower resolution.",
+    "output_too_large",
+  );
+}
+
 export function parseCustomResolution(input: string): VideoResolution | null {
   const normalized = input.trim().toLowerCase().replaceAll(" ", "");
   const preset = normalized.match(/^(\d{3,4})p$/);
@@ -417,6 +829,7 @@ export async function compressVideo(options: {
   onProgress: (progress: CompressionProgress) => void;
   isCancelled?: () => boolean;
   maxProcessingTimeMs?: number;
+  checkpointDirectory?: string;
 }): Promise<CompressionResult> {
   const maxProcessingTimeMs =
     options.maxProcessingTimeMs ?? MAX_COMPRESSION_DURATION_MS;
@@ -548,6 +961,27 @@ export async function compressVideo(options: {
   let outputBytes = 0;
 
   const encodeAttempts = async (): Promise<number> => {
+    if (options.checkpointDirectory) {
+      return encodeCheckpointedSegments({
+        inputPath,
+        outputPath: options.outputPath,
+        checkpointDirectory: options.checkpointDirectory,
+        sourceSize: input.size,
+        sourceModifiedAt: input.mtimeMs,
+        sourceInfo: info,
+        resolution: options.resolution,
+        crfLevels,
+        scaleFilter,
+        audioCodecArgs,
+        sceneRemovalPlan,
+        sceneAudioFilter,
+        onProcess: options.onProcess,
+        onProgress: options.onProgress,
+        isCancelled: options.isCancelled,
+        remainingProcessingTime,
+      });
+    }
+
     const attemptInfo = sceneRemovalPlan ? compressionInfo : info;
     const sceneFilters = sceneRemovalPlan
       ? buildSceneRemovalFilters(sceneRemovalPlan.intervals)

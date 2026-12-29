@@ -45,7 +45,6 @@ const server = app.listen(port, (err) => {
     if (shuttingDown) return;
     shuttingDown = true;
     setApplicationReady(false);
-    stopTelegramVideoBot();
 
     if (failure.type === "error") {
       logger.fatal(
@@ -58,7 +57,9 @@ const server = app.listen(port, (err) => {
         "Telegram's local Bot API server stopped unexpectedly; restarting service",
       );
     }
-    server.close(() => process.exit(1));
+    void stopTelegramVideoBot().finally(() => {
+      server.close(() => process.exit(1));
+    });
   })
     .then(() => {
       if (!shuttingDown) setApplicationReady(true);
@@ -71,6 +72,7 @@ const server = app.listen(port, (err) => {
         process.env["TELEGRAM_BOT_TOKEN"],
         process.env["TELEGRAM_API_HASH"],
         process.env["TELEGRAM_API_ID"],
+        process.env["TELEGRAM_WEBHOOK_SECRET"],
       ]) {
         if (secret) safeMessage = safeMessage.replaceAll(secret, "[redacted]");
       }
@@ -85,8 +87,9 @@ const server = app.listen(port, (err) => {
 function shutdown(): void {
   shuttingDown = true;
   setApplicationReady(false);
-  stopTelegramVideoBot();
-  server.close(() => process.exit(0));
+  void stopTelegramVideoBot().finally(() => {
+    server.close(() => process.exit(0));
+  });
 }
 
 process.once("SIGINT", shutdown);

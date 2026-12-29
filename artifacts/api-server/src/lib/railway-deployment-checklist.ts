@@ -53,10 +53,25 @@ export function buildRailwayDeploymentChecklist(
     )}`,
     `NODE_ENV: ${settingValue(env, "NODE_ENV", "(not set)")}`,
     `LOG_LEVEL: ${settingValue(env, "LOG_LEVEL", "info (application default)")}`,
+    `TELEGRAM_WEBHOOK_URL: ${settingValue(
+      env,
+      "TELEGRAM_WEBHOOK_URL",
+      "(not set; long polling)",
+    )}`,
     `ENABLE_SCENE_CLEANING: ${settingValue(
       env,
       "ENABLE_SCENE_CLEANING",
       "false (disabled by default)",
+    )}`,
+    `VIDEO_COMPRESSION_CRF_LEVELS: ${settingValue(
+      env,
+      "VIDEO_COMPRESSION_CRF_LEVELS",
+      "27,31,35,38 (application default)",
+    )}`,
+    `VIDEO_SAME_RESOLUTION_CRF_LEVELS: ${settingValue(
+      env,
+      "VIDEO_SAME_RESOLUTION_CRF_LEVELS",
+      "(same as VIDEO_COMPRESSION_CRF_LEVELS)",
     )}`,
     `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID: ${settingValue(
       env,
@@ -69,6 +84,7 @@ export function buildRailwayDeploymentChecklist(
     `TELEGRAM_API_ID: ${secretStatus(env, "TELEGRAM_API_ID")}`,
     `TELEGRAM_API_HASH: ${secretStatus(env, "TELEGRAM_API_HASH")}`,
     `REDIS_URL: ${secretStatus(env, "REDIS_URL")}`,
+    `TELEGRAM_WEBHOOK_SECRET: ${secretStatus(env, "TELEGRAM_WEBHOOK_SECRET")}`,
     "",
     "Only the bot's known settings are listed; platform and operating-system variables are excluded.",
     "",

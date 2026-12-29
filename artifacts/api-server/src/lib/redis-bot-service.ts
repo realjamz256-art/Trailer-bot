@@ -1,7 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createClient } from "redis";
 import { logger } from "./logger.ts";
 import { setRedisReady } from "./readiness.ts";
+import {
+  parseDurableVideoJob,
+  type DurableVideoJob,
+} from "./persisted-video-job.ts";
+import {
+  MAX_VIDEO_SUBMISSIONS_PER_USER_PER_DAY,
+  MAX_VIDEO_SUBMISSIONS_PER_USER_PER_HOUR,
+  VIDEO_SUBMISSION_DAY_MS,
+  VIDEO_SUBMISSION_WINDOW_MS,
+  type VideoSubmissionLimitResult,
+} from "./video-submission-limits.ts";
 
 export const MAX_SAVED_VIDEO_RESULTS = 10;
 export const SAVED_VIDEO_RESULT_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -10,6 +21,58 @@ const SAVED_VIDEO_RESULT_TTL_SECONDS = SAVED_VIDEO_RESULT_TTL_MS / 1_000;
 const METRICS_KEY = "trailer-bot:metrics";
 const RESULT_KEY_PREFIX = "trailer-bot:results";
 const DUPLICATE_KEY_PREFIX = "trailer-bot:duplicate";
+const SUBMISSION_KEY_PREFIX = "trailer-bot:submissions";
+const WORKER_LEASE_PREFIX = "trailer-bot:worker-lease";
+const DURABLE_VIDEO_JOBS_KEY = "trailer-bot:durable-video-jobs";
+const DURABLE_VIDEO_JOB_SEQUENCE_KEY = "trailer-bot:durable-video-job-sequence";
+const POLLING_OFFSET_KEY = "trailer-bot:telegram-polling-offset";
+const PROCESSED_UPDATE_PREFIX = "trailer-bot:processed-update";
+const PROCESSED_UPDATE_TTL_SECONDS = 48 * 60 * 60;
+const WORKER_LEASE_TTL_MS = 90_000;
+
+const RATE_LIMIT_SCRIPT = `
+local key = KEYS[1]
+local server_time = redis.call("TIME")
+local now = tonumber(server_time[1]) * 1000 + math.floor(tonumber(server_time[2]) / 1000)
+local hour_window = tonumber(ARGV[1])
+local day_window = tonumber(ARGV[2])
+local hour_limit = tonumber(ARGV[3])
+local day_limit = tonumber(ARGV[4])
+local member = ARGV[5]
+local hour_cutoff = now - hour_window
+local day_cutoff = now - day_window
+
+redis.call("ZREMRANGEBYSCORE", key, "-inf", day_cutoff)
+local hour_count = tonumber(redis.call("ZCOUNT", key, "(" .. hour_cutoff, "+inf"))
+if hour_count >= hour_limit then
+  local oldest = redis.call("ZRANGEBYSCORE", key, "(" .. hour_cutoff, "+inf", "WITHSCORES", "LIMIT", 0, 1)
+  return {0, "hour", math.max(1, tonumber(oldest[2]) + hour_window - now)}
+end
+
+local day_count = tonumber(redis.call("ZCARD", key))
+if day_count >= day_limit then
+  local oldest = redis.call("ZRANGE", key, 0, 0, "WITHSCORES")
+  return {0, "day", math.max(1, tonumber(oldest[2]) + day_window - now)}
+end
+
+redis.call("ZADD", key, now, member)
+redis.call("PEXPIRE", key, day_window + 1000)
+return {1, "", 0}
+`;
+
+const RENEW_WORKER_LEASE_SCRIPT = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+end
+return 0
+`;
+
+const RELEASE_WORKER_LEASE_SCRIPT = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
 
 export type SavedVideoResult = {
   id: string;
@@ -130,9 +193,12 @@ function parseResultList(contents: string[]): SavedVideoResult[] {
 
 export class RedisBotService {
   readonly #client;
+  readonly #workerLeaseKey: string;
 
-  constructor(url: string) {
+  constructor(url: string, botToken = "default") {
     this.#client = createClient({ url });
+    const tokenScope = createHash("sha256").update(botToken).digest("hex");
+    this.#workerLeaseKey = `${WORKER_LEASE_PREFIX}:${tokenScope}`;
     this.#client.on("ready", () => setRedisReady(true));
     this.#client.on("end", () => setRedisReady(false));
     this.#client.on("error", (error: Error) => {
@@ -153,8 +219,135 @@ export class RedisBotService {
     if (this.#client.isOpen) await this.#client.quit();
   }
 
+  async acquireWorkerLease(ownerId: string): Promise<boolean> {
+    const result = await this.#client.set(this.#workerLeaseKey, ownerId, {
+      NX: true,
+      PX: WORKER_LEASE_TTL_MS,
+    });
+    return result === "OK";
+  }
+
+  async renewWorkerLease(ownerId: string): Promise<boolean> {
+    const result = await this.#client.eval(RENEW_WORKER_LEASE_SCRIPT, {
+      keys: [this.#workerLeaseKey],
+      arguments: [ownerId, String(WORKER_LEASE_TTL_MS)],
+    });
+    return Number(result) === 1;
+  }
+
+  async releaseWorkerLease(ownerId: string): Promise<void> {
+    await this.#client.eval(RELEASE_WORKER_LEASE_SCRIPT, {
+      keys: [this.#workerLeaseKey],
+      arguments: [ownerId],
+    });
+  }
+
+  async recordVideoSubmission(
+    userId: number,
+  ): Promise<VideoSubmissionLimitResult> {
+    const member = randomUUID();
+    const result = await this.#client.eval(RATE_LIMIT_SCRIPT, {
+      keys: [`${SUBMISSION_KEY_PREFIX}:${userId}`],
+      arguments: [
+        String(VIDEO_SUBMISSION_WINDOW_MS),
+        String(VIDEO_SUBMISSION_DAY_MS),
+        String(MAX_VIDEO_SUBMISSIONS_PER_USER_PER_HOUR),
+        String(MAX_VIDEO_SUBMISSIONS_PER_USER_PER_DAY),
+        member,
+      ],
+    });
+    if (!Array.isArray(result) || result.length !== 3) {
+      throw new Error(
+        "Redis returned an invalid video submission limit result.",
+      );
+    }
+
+    const [allowedValue, limitValue, retryAfterValue] = result;
+    const retryAfterMs = Number(retryAfterValue);
+    if (!Number.isFinite(retryAfterMs) || retryAfterMs < 0) {
+      throw new Error("Redis returned an invalid video submission retry time.");
+    }
+    if (Number(allowedValue) === 1) {
+      return { allowed: true, retryAfterMs: 0 };
+    }
+    if (limitValue !== "hour" && limitValue !== "day") {
+      throw new Error("Redis returned an invalid video submission limit.");
+    }
+    return {
+      allowed: false,
+      limit: limitValue,
+      retryAfterMs,
+    };
+  }
+
+  async saveDurableVideoJob(
+    job: Omit<DurableVideoJob, "order">,
+  ): Promise<DurableVideoJob> {
+    const existing = parseDurableVideoJob(
+      (await this.#client.hGet(DURABLE_VIDEO_JOBS_KEY, job.id)) ?? "",
+    );
+    const order =
+      existing?.order ??
+      (await this.#client.incr(DURABLE_VIDEO_JOB_SEQUENCE_KEY));
+    const durableJob: DurableVideoJob = { ...job, order };
+    await this.#client.hSet(
+      DURABLE_VIDEO_JOBS_KEY,
+      job.id,
+      JSON.stringify(durableJob),
+    );
+    return durableJob;
+  }
+
+  async listDurableVideoJobs(): Promise<DurableVideoJob[]> {
+    const stored = await this.#client.hGetAll(DURABLE_VIDEO_JOBS_KEY);
+    const jobs: DurableVideoJob[] = [];
+    for (const [id, value] of Object.entries(stored)) {
+      const job = parseDurableVideoJob(value);
+      if (!job || job.id !== id) {
+        logger.warn(
+          { jobId: id },
+          "Removed invalid durable video job metadata",
+        );
+        await this.#client.hDel(DURABLE_VIDEO_JOBS_KEY, id);
+        continue;
+      }
+      jobs.push(job);
+    }
+    return jobs.sort((left, right) => left.order - right.order);
+  }
+
+  async removeDurableVideoJob(id: string): Promise<void> {
+    await this.#client.hDel(DURABLE_VIDEO_JOBS_KEY, id);
+  }
+
+  async getPollingOffset(): Promise<number> {
+    const value = Number(await this.#client.get(POLLING_OFFSET_KEY));
+    return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  }
+
+  async setPollingOffset(offset: number): Promise<void> {
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new RangeError(
+        "Telegram polling offset must be a non-negative integer.",
+      );
+    }
+    await this.#client.set(POLLING_OFFSET_KEY, String(offset));
+  }
+
+  async isUpdateProcessed(updateId: number): Promise<boolean> {
+    return (
+      (await this.#client.get(`${PROCESSED_UPDATE_PREFIX}:${updateId}`)) ===
+      "done"
+    );
+  }
+
+  async markUpdateProcessed(updateId: number): Promise<void> {
+    await this.#client.set(`${PROCESSED_UPDATE_PREFIX}:${updateId}`, "done", {
+      EX: PROCESSED_UPDATE_TTL_SECONDS,
+    });
+  }
+
   async startMonitoring(): Promise<void> {
-    await this.clearInProgressDuplicates();
     const now = Date.now();
     await this.#client.hSet(METRICS_KEY, {
       startedAt: String(now),
@@ -376,13 +569,21 @@ export class RedisBotService {
     await this.#client.hSet(METRICS_KEY, "heartbeatAt", String(Date.now()));
   }
 
-  async clearInProgressDuplicates(): Promise<void> {
+  async clearInProgressDuplicates(
+    retainedReservations: ReadonlySet<string> = new Set(),
+  ): Promise<void> {
     for await (const keys of this.#client.scanIterator({
       MATCH: `${DUPLICATE_KEY_PREFIX}:*`,
     })) {
       for (const key of keys) {
         const entry = parseDuplicateEntry(await this.#client.get(key));
-        if (entry?.state === "processing") await this.#client.del(key);
+        const identity = key.slice(`${DUPLICATE_KEY_PREFIX}:`.length);
+        if (
+          entry?.state === "processing" &&
+          !retainedReservations.has(identity)
+        ) {
+          await this.#client.del(key);
+        }
       }
     }
   }
