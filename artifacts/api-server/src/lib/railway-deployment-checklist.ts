@@ -43,7 +43,7 @@ export function buildRailwayDeploymentChecklist(
     `BOT_DATA_DIR: ${settingValue(
       env,
       "BOT_DATA_DIR",
-      "(unset; app uses the OS temporary directory)",
+      "(unset; production requires a persistent volume)",
     )}`,
     `TELEGRAM_LOCAL_API_PORT: ${settingValue(
       env,
@@ -92,12 +92,11 @@ export function buildRailwayDeploymentChecklist(
     `TELEGRAM_BOT_TOKEN: ${secretStatus(env, "TELEGRAM_BOT_TOKEN")}`,
     `TELEGRAM_API_ID: ${secretStatus(env, "TELEGRAM_API_ID")}`,
     `TELEGRAM_API_HASH: ${secretStatus(env, "TELEGRAM_API_HASH")}`,
-    `REDIS_URL: ${secretStatus(env, "REDIS_URL")}`,
     `TELEGRAM_WEBHOOK_SECRET: ${secretStatus(env, "TELEGRAM_WEBHOOK_SECRET")}`,
     "",
     "Only the bot's known settings are listed; platform and operating-system variables are excluded.",
     "",
-    "For migration, stop the old service before starting the new one; only one service should poll this bot token at a time.",
-    "On Railway, mount a volume at /data and set BOT_DATA_DIR=/data/telegram-video-bot.",
+    "Persistent bot state, the Telegram inbox, and video job files require the Railway volume mounted at /data with BOT_DATA_DIR=/data/telegram-video-bot.",
+    "Keep the Railway service to one replica; the volume-backed lease prevents a second poller from starting.",
   ].join("\n");
 }

@@ -7,7 +7,7 @@ Source workspace for a Telegram bot that compresses uploaded videos to a chosen 
 - Node.js 24
 - pnpm 10.26.1
 - Docker for the Railway image build
-- Redis for bot mode (a `REDIS_URL` connection string)
+- A persistent Railway volume for bot state and resumable video jobs
 - For a local bot run: FFmpeg/ffprobe, yt-dlp, and Telegram's local
   `telegram-bot-api` binary available on `PATH`
 
@@ -20,7 +20,6 @@ Required environment variables:
 - `TELEGRAM_BOT_TOKEN`
 - `TELEGRAM_API_ID`
 - `TELEGRAM_API_HASH`
-- `REDIS_URL` when Telegram polling is enabled
 
 To receive a message after each successful bot startup, open a private chat with the bot, tap **Help** and **Chat ID**, then set `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID` to the returned ID in the local environment or Railway. This configured private chat is also the only chat that can use the owner inbox. The bot must have been started in that chat before Telegram allows it to send a message. A notification failure is logged and does not prevent the bot from starting.
 
@@ -47,10 +46,10 @@ pnpm --filter @workspace/api-server run dev
 
 The local `.env` file is loaded by the server start script. Leave
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, and `TELEGRAM_API_HASH` blank for
-server-only development; set all three and `REDIS_URL` to enable polling.
+server-only development; set all three to enable polling.
 `PORT=8080` is set in `.env.example`. The API health check is available at
-`/api/healthz`; in bot mode it becomes healthy only after Redis, the local Bot
-API server, and the bot start.
+`/api/healthz`; in bot mode it becomes healthy only after persistent state, the
+local Bot API server, and the bot start.
 
 To run the bot without Docker on Debian or Ubuntu:
 
@@ -73,14 +72,13 @@ above.
 
 ## Deploy to Railway
 
-Railway builds the root `Dockerfile`. It compiles Telegram's official local Bot API server and installs FFmpeg, `ffprobe`, and yt-dlp, so the service does not depend on packages preinstalled in the Railway image. Without a volume, the bot stores working files under `/tmp/telegram-video-bot`; set `BOT_DATA_DIR` to `/data/telegram-video-bot` when using the persistent volume below.
+Railway builds the root `Dockerfile`. It compiles Telegram's official local Bot API server and installs FFmpeg, `ffprobe`, and yt-dlp, so the service does not depend on packages preinstalled in the Railway image. A persistent volume is required in production; the bot refuses to start without `BOT_DATA_DIR`.
 
 1. Create a Railway service from this repository and keep its root directory at the repository root.
-2. Add a Redis service and make its private connection URL available to the bot as `REDIS_URL`.
-3. Add a Railway volume mounted at `/data`. Set `BOT_DATA_DIR` to `/data/telegram-video-bot`. The volume stores Telegram's local API state, source videos, and segment checkpoints. Budget at least 20 GB free for a near-5 GB job, with additional headroom for queued/prepared sources and encoding retries.
-4. Add these service variables: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `REDIS_URL`, and `BOT_DATA_DIR=/data/telegram-video-bot`. To enable optional scene cleaning, set `ENABLE_SCENE_CLEANING=true`; it is disabled when unset or false. Set `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID` to your private chat ID from the **Chat ID** button to receive restart messages and enable the owner-only inbox. Railway supplies `PORT`; do not hard-code it in Railway. `NODE_ENV=production` is set by the image.
-5. Set the Railway healthcheck path to `/api/healthz` and keep the service to one replica. A token-scoped Redis lease prevents a second poller/worker from starting. Redis stores the rolling rate-limit windows and durable ready/queued/active job metadata; the volume stores source files and completed 60-second encoding segments. After a restart, the FIFO queue is reconstructed and compression resumes from its last completed segment, retrying an interrupted segment. Uploads or downloads still being prepared when the process stops are not resumable.
-6. If this bot is being moved from Telegram's hosted Bot API for the first time, call `logOut` once before starting this service. Do not call it on routine restarts or redeploys.
+2. Add a Railway volume mounted at `/data`. Set `BOT_DATA_DIR` to `/data/telegram-video-bot`. The volume stores the bot state file, Telegram inbox, local API state, source videos, and segment checkpoints. Budget at least 20 GB free for a near-5 GB job, with additional headroom for queued/prepared sources and encoding retries.
+3. Add these service variables: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `BOT_DATA_DIR=/data/telegram-video-bot`. To enable optional scene cleaning, set `ENABLE_SCENE_CLEANING=true`; it is disabled when unset or false. Set `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID` to your private chat ID from the **Chat ID** button to receive restart messages and enable the owner-only inbox. Railway supplies `PORT`; do not hard-code it in Railway. `NODE_ENV=production` is set by the image.
+4. Set the Railway healthcheck path to `/api/healthz` and keep the service to one replica. The volume-backed `bot-state.json` stores saved Telegram result references, rolling rate limits, polling offsets, duplicate reservations, job metadata, and monitoring counters. Jobs and compression checkpoints also live on the volume. After a restart, the FIFO queue is reconstructed and compression resumes from its last completed segment, retrying an interrupted segment. Uploads or downloads still being prepared when the process stops are not resumable.
+5. If this bot is being moved from Telegram's hosted Bot API for the first time, call `logOut` once before starting this service. Do not call it on routine restarts or redeploys.
 
 Long polling is the default. To use a public HTTPS webhook instead, set
 `TELEGRAM_WEBHOOK_URL` to the exact URL ending in `/telegram/webhook` and set
@@ -89,9 +87,9 @@ underscores, or hyphens. The service registers that webhook with Telegram and
 validates its secret header; remove both variables to return to long polling.
 Do not run separate webhook and polling instances for the same bot token.
 
-In the configured private chat, **Runtime settings** shows the bot's known non-secret runtime values, credential configuration status, and Redis monitoring metrics for health, uptime, restarts, updates, active-job progress, queue length, job outcomes, and recent errors. It never prints credential values or dumps platform/operating-system environment variables. Use the persistent **Open inbox** button to browse users, view recent message excerpts, and reply with buttons. The **Open inbox** button appears only in the configured owner chat; inbox and runtime-setting actions are also authorization-checked. Inbox history is stored in `BOT_DATA_DIR/telegram-inbox.json` and capped at 1,000 messages. Set `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID` to the ID returned by the **Chat ID** button; owner features are disabled until that ID is valid and only that private chat can use them. Set tokens, API hashes, and `REDIS_URL` directly in Railway Variables. Only one service should poll a bot token at a time.
+In the configured private chat, **Runtime settings** shows the bot's known non-secret runtime values, credential configuration status, and persistent-file monitoring metrics for health, uptime, restarts, updates, active-job progress, queue length, job outcomes, and recent errors. It never prints credential values or dumps platform/operating-system environment variables. Use the persistent **Open inbox** button to browse users, view recent message excerpts, and reply with buttons. The **Open inbox** button appears only in the configured owner chat; inbox and runtime-setting actions are also authorization-checked. Inbox history is stored in `BOT_DATA_DIR/telegram-inbox.json` and capped at 1,000 messages. Set `TELEGRAM_RESTART_NOTIFICATION_CHAT_ID` to the ID returned by the **Chat ID** button; owner features are disabled until that ID is valid and only that private chat can use them. Set the Telegram token and API credentials directly in Railway Variables. Only one service should poll a bot token at a time.
 
-Completed results are stored as reusable Telegram `file_id` references in Redis, not as video blobs. Each user can retrieve up to 10 results for seven days with `/results` and `/resend 1`; commands return only results originally sent to that same chat. Resending the same Telegram upload or video URL in that chat will skip a duplicate job; if its saved result is available, the bot resends it.
+Completed results are stored as reusable Telegram `file_id` references in `BOT_DATA_DIR/bot-state.json`, not as video blobs. Each user can retrieve up to 10 results for seven days with `/results` and `/resend 1`; commands return only results originally sent to that same chat. Resending the same Telegram upload or video URL in that chat will skip a duplicate job; if its saved result is available, the bot resends it.
 
 The service does not need a public domain to poll Telegram. In webhook mode,
 the public domain must route `/telegram/webhook` to this service; otherwise,
@@ -122,12 +120,12 @@ For supported sites that require an authenticated session, export a Netscape-for
 - Accepts up to 11 outstanding videos across the bot (one active plus up to 10 queued, prepared, or preparing), compresses one video at a time, and limits each Telegram user to 10 submissions per rolling hour and 20 per rolling 24 hours. Other videos wait in a bounded FIFO queue; the 30-minute selection timeout does not apply after a video is queued.
 - Provides a persistent button menu for Help, Status, Cancel waiting, Stop active, Chat ID, and Runtime settings; the Open inbox button appears only in the configured owner chat. Owner-only actions remain authorization-checked. Typed slash commands remain supported as compatibility fallbacks.
 - Status shows active, queued, prepared, or downloading work. Cancel waiting removes the next waiting item; Stop active halts the current compression.
-- Redis persists hourly/daily submission windows and ready/queued/active job metadata. The queue is reconstructed in FIFO order after a restart; the durable source and segment files require the `BOT_DATA_DIR` volume to survive redeploys. The 30-minute selection timeout does not apply to queued videos. A startup and 30-minute cleanup sweep removes untracked job artifacts older than two hours while preserving files referenced by restored jobs. Telegram's own `api-temp` directory is left to the local Bot API server.
+- `BOT_DATA_DIR/bot-state.json` persists hourly/daily submission windows, polling offsets, result references, and ready/queued/active job metadata. The queue is reconstructed in FIFO order after a restart; the durable source and segment files require the `BOT_DATA_DIR` volume to survive redeploys. The 30-minute selection timeout does not apply to queued videos. A startup and 30-minute cleanup sweep removes untracked job artifacts older than two hours while preserving files referenced by restored jobs. Telegram's own `api-temp` directory is left to the local Bot API server.
 
 ## Source layout
 
 - `artifacts/api-server/src/lib/telegram-video-bot.ts` — Telegram polling/webhook updates, durable queue recovery, resolution selection, status, and cancellation.
-- `artifacts/api-server/src/lib/redis-bot-service.ts` — Redis result references, duplicate detection, rate limits, job metadata, worker lease, and bot metrics.
+- `artifacts/api-server/src/lib/file-bot-service.ts` — volume-backed result references, duplicate detection, rate limits, job metadata, worker lease, and bot metrics.
 - `artifacts/api-server/src/lib/telegram-inbox.ts` — capped, persistent private-message history for owner support replies.
 - `artifacts/api-server/src/lib/video-processing.ts` — video probing, FFmpeg compression, and measured progress.
 - `lib/api-zod` — the health-response schema used by the server.
