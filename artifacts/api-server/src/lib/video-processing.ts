@@ -34,6 +34,7 @@ import {
 const MAX_COMPRESSION_DURATION_MS = 12 * 60 * 60 * 1_000;
 const MAX_PROBE_DURATION_MS = 5 * 60 * 1_000;
 const FORCE_KILL_GRACE_MS = 5_000;
+const VIDEO_ENCODING_THREADS = 2;
 
 export type VideoResolution = {
   label: string;
@@ -520,7 +521,7 @@ async function encodeCheckpointedSegments(options: {
             "-crf",
             String(crf),
             "-threads",
-            "0",
+            String(VIDEO_ENCODING_THREADS),
             "-pix_fmt",
             "yuv420p",
             "-x264-params",
@@ -1027,7 +1028,7 @@ export async function compressVideo(options: {
           "-crf",
           String(crf),
           "-threads",
-          "0",
+          String(VIDEO_ENCODING_THREADS),
           "-pix_fmt",
           "yuv420p",
           ...activeAudioCodecArgs,

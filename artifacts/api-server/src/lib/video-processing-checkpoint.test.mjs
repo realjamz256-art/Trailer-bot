@@ -19,11 +19,13 @@ test("resumes at the first incomplete segment after an interrupted encode", asyn
   const outputPath = path.join(testDir, "output.mp4");
   const checkpointDirectory = path.join(testDir, "job");
   const callsPath = path.join(testDir, "ffmpeg-calls.txt");
+  const threadsPath = path.join(testDir, "ffmpeg-threads.txt");
   const failMarkerPath = path.join(testDir, "fail-once");
   const audioCopyMarkerPath = path.join(testDir, "audio-copy-failed");
   const previous = {
     PATH: process.env["PATH"],
     CHECKPOINT_TEST_CALLS: process.env["CHECKPOINT_TEST_CALLS"],
+    CHECKPOINT_TEST_THREADS: process.env["CHECKPOINT_TEST_THREADS"],
     CHECKPOINT_TEST_FAIL_MARKER: process.env["CHECKPOINT_TEST_FAIL_MARKER"],
     CHECKPOINT_TEST_AUDIO_COPY_MARKER:
       process.env["CHECKPOINT_TEST_AUDIO_COPY_MARKER"],
@@ -42,6 +44,8 @@ test("resumes at the first incomplete segment after an interrupted encode", asyn
       'last=""',
       'for arg do last="$arg"; done',
       'printf "%s\\n" "$last" >> "$CHECKPOINT_TEST_CALLS"',
+      'previous=""',
+      'for arg do if [ "$previous" = "-threads" ]; then printf "%s\\n" "$arg" >> "$CHECKPOINT_TEST_THREADS"; fi; previous="$arg"; done',
       "copy_audio=0",
       'previous=""',
       'for arg do if [ "$previous" = "-c:a" ] && [ "$arg" = "copy" ]; then copy_audio=1; fi; previous="$arg"; done',
@@ -73,6 +77,7 @@ test("resumes at the first incomplete segment after an interrupted encode", asyn
   await chmod(path.join(binDir, "ffmpeg"), 0o700);
   process.env["PATH"] = `${binDir}${path.delimiter}${previous.PATH ?? ""}`;
   process.env["CHECKPOINT_TEST_CALLS"] = callsPath;
+  process.env["CHECKPOINT_TEST_THREADS"] = threadsPath;
   process.env["CHECKPOINT_TEST_FAIL_MARKER"] = failMarkerPath;
   process.env["CHECKPOINT_TEST_AUDIO_COPY_MARKER"] = audioCopyMarkerPath;
 
@@ -117,6 +122,8 @@ test("resumes at the first incomplete segment after an interrupted encode", asyn
       calls.filter((call) => call.includes("segment-00002.partial.mp4")).length,
       1,
     );
+    const threads = (await readFile(threadsPath, "utf8")).trim().split("\n");
+    assert.deepEqual(threads, ["2", "2", "2", "2"]);
   } finally {
     for (const [name, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[name];
