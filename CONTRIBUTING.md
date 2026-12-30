@@ -4,8 +4,7 @@
 
 - Node.js 24
 - pnpm 10.26.1
-- Redis for bot mode, configured through `REDIS_URL`
-- A persistent `BOT_DATA_DIR` volume is required to resume video jobs after restarts
+- A persistent `BOT_DATA_DIR` volume is required for saved bot state and to resume video jobs after restarts
 
 Unit tests and typechecking do not need Telegram credentials, Docker, FFmpeg,
 yt-dlp, or the Telegram Bot API binary. Those system tools are required only
@@ -26,10 +25,10 @@ pushes to `main` and pull requests targeting `main`.
 
 - `artifacts/api-server/src/lib/telegram-video-bot.ts` polls Telegram or accepts
   authenticated webhooks, accepts uploads and links, and reconstructs the
-  single-worker FIFO queue from durable Redis job metadata.
-- `artifacts/api-server/src/lib/redis-bot-service.ts` stores completed-result
+  single-worker FIFO queue from durable file-backed job metadata.
+- `artifacts/api-server/src/lib/file-bot-service.ts` stores completed-result
   references, duplicate-detection state, rolling rate limits, durable job
-  metadata, the token-scoped worker lease, and health/monitoring metrics.
+  metadata, the worker lease, and health/monitoring metrics in `BOT_DATA_DIR`.
 - `artifacts/api-server/src/lib/remote-video-download.ts` validates public
   HTTP(S) targets, pins DNS results, revalidates redirects, and bounds direct
   downloads by size.
@@ -45,10 +44,10 @@ pushes to `main` and pull requests targeting `main`.
 - `lib/api-zod` contains the generated health-response schema used by the API
   server. `lib/api-spec` is its OpenAPI source and Zod code generator.
 
-The deployment is designed for one worker replica. A Redis lease scoped to the
-Telegram bot token prevents another instance from starting. Redis persists
-rate-limit windows and ready/queued/active job metadata, while the FIFO queue is
-reconstructed in memory. Source files and segment checkpoints are stored under
-`BOT_DATA_DIR`, so that directory must be on persistent storage for restart
-recovery. A restart retries only the segment that was not fully checkpointed;
-uploads/downloads still being prepared are not resumable.
+The deployment is designed for one worker replica. A volume-backed lease
+prevents another instance from starting. The state file persists rate-limit
+windows and ready/queued/active job metadata, while the FIFO queue is rebuilt
+from that metadata after restart. Source files and segment checkpoints are
+stored under `BOT_DATA_DIR`, so that directory must be on persistent storage
+for restart recovery. A restart retries only the segment that was not fully
+checkpointed; uploads/downloads still being prepared are not resumable.

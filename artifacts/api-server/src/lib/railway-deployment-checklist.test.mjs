@@ -10,7 +10,6 @@ test("shows runtime values but never credential values", () => {
     TELEGRAM_BOT_TOKEN: "BOT_TOKEN_MUST_NOT_LEAK",
     TELEGRAM_API_ID: "API_ID_MUST_NOT_LEAK",
     TELEGRAM_API_HASH: "API_HASH_MUST_NOT_LEAK",
-    REDIS_URL: "redis://user:password@example.test:6379",
     TELEGRAM_WEBHOOK_URL: "https://bot.example/telegram/webhook",
     TELEGRAM_WEBHOOK_SECRET: "WEBHOOK_SECRET_MUST_NOT_LEAK",
     VIDEO_COMPRESSION_CRF_LEVELS: "26,30,34,38",
@@ -29,7 +28,6 @@ test("shows runtime values but never credential values", () => {
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_API_ID",
     "TELEGRAM_API_HASH",
-    "REDIS_URL",
     "TELEGRAM_WEBHOOK_SECRET",
   ]) {
     assert.match(message, new RegExp(name));
@@ -39,7 +37,6 @@ test("shows runtime values but never credential values", () => {
     env.TELEGRAM_BOT_TOKEN,
     env.TELEGRAM_API_ID,
     env.TELEGRAM_API_HASH,
-    env.REDIS_URL,
     env.TELEGRAM_WEBHOOK_SECRET,
   ]) {
     assert.equal(message.includes(value), false);
@@ -66,12 +63,11 @@ test("shows defaults and missing runtime values clearly", () => {
   assert.match(message, /TELEGRAM_BOT_TOKEN: MISSING/);
   assert.match(message, /TELEGRAM_API_ID: MISSING/);
   assert.match(message, /TELEGRAM_API_HASH: MISSING/);
-  assert.match(message, /REDIS_URL: MISSING/);
   assert.match(message, /TELEGRAM_WEBHOOK_SECRET: MISSING/);
   assert.match(message, /TELEGRAM_WEBHOOK_URL: \(not set; long polling\)/);
   assert.match(
     message,
-    /BOT_DATA_DIR: \(unset; app uses the OS temporary directory\)/,
+    /BOT_DATA_DIR: \(unset; production requires a persistent volume\)/,
   );
   assert.match(
     message,
@@ -90,7 +86,8 @@ test("shows defaults and missing runtime values clearly", () => {
     /VIDEO_COMPRESSION_CRF_LEVELS: 28,32,36 \(application default\)/u,
   );
   assert.match(message, /TELEGRAM_RESTART_NOTIFICATION_CHAT_ID: \(not set\)/);
-  assert.match(message, /only one service should poll this bot token/);
+  assert.match(message, /Persistent bot state.*Railway volume/u);
+  assert.match(message, /one replica/u);
 });
 
 test("allows only the configured private chat", () => {
