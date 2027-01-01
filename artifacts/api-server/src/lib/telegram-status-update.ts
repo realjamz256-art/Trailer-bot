@@ -1,4 +1,4 @@
-.export type TelegramStatusMessageState = {
+export type TelegramStatusMessageState = {
   chatId: number;
   sourceMessageId: number;
   statusMessageId?: number;
@@ -16,6 +16,7 @@ export type TelegramStatusUpdateOptions = {
    * resolution buttons.
    */
   forceDeliver?: boolean;
+  required?: boolean;
 };
 
 type TelegramStatusMessage = {
@@ -131,8 +132,17 @@ export function queueTelegramStatusUpdate(
         }
       }
       return true;
+    })
+    .then((delivered) => {
+      if (options?.required && !delivered) {
+        throw new Error("Could not deliver the required Telegram status update.");
+      }
+      return delivered;
     });
-  state.statusUpdateQueue = update.then(() => undefined);
+  state.statusUpdateQueue = update.then(
+    () => undefined,
+    () => undefined,
+  );
   return update;
 }
 
