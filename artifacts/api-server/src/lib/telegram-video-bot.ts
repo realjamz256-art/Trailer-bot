@@ -52,6 +52,7 @@ import {
   finishTelegramStatus,
   queueTelegramStatusUpdate,
   rememberTelegramStatusMessage,
+  type TelegramStatusUpdateOptions,
   type TelegramStatusMessageState,
 } from "./telegram-status-update";
 import {
@@ -798,6 +799,7 @@ function updateVideoStatus(
   status: TelegramStatusMessageState,
   text: string,
   replyMarkup?: Record<string, unknown>,
+  options?: TelegramStatusUpdateOptions,
 ): Promise<boolean> {
   const fallbackWasSent = status.statusFallbackSent === true;
   return queueTelegramStatusUpdate(
@@ -805,6 +807,7 @@ function updateVideoStatus(
     text,
     replyMarkup,
     telegramStatusHandlers(status),
+    options,
   ).then(async (delivered) => {
     if (!fallbackWasSent && status.statusFallbackSent) {
       const durableJobId = status.durableJobId;
@@ -1423,7 +1426,8 @@ async function prepareVideo(
       pending,
       readyMessage,
       resolutionKeyboard(sourceInfo.width, sourceInfo.height),
-    ).catch(() => undefined);
+      { forceDeliver: true, required: true },
+    );
     if (preparation.cancelled) {
       pendingVideos.delete(id);
       await getBotStateStore().removeDurableVideoJob(id);
@@ -1763,7 +1767,8 @@ async function prepareVideoFromUrl(
       pending,
       readyMessage,
       resolutionKeyboard(sourceInfo.width, sourceInfo.height),
-    ).catch(() => undefined);
+      { forceDeliver: true, required: true },
+    );
     if (preparation.cancelled) {
       pendingVideos.delete(id);
       await getBotStateStore().removeDurableVideoJob(id);

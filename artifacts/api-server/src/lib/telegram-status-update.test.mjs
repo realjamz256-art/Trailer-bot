@@ -178,6 +178,38 @@ test("forceDeliver sends another fallback after statusFallbackSent", async () =>
   assert.equal(state.statusFallbackSent, true);
 });
 
+test("required delivery rejects when edit and fallback send both fail", async () => {
+  const state = makeState();
+  state.statusFallbackSent = true;
+  const failures = [];
+
+  await assert.rejects(
+    queueTelegramStatusUpdate(
+      state,
+      "Video ready · choose a resolution",
+      {
+        inline_keyboard: [
+          [{ text: "720p", callback_data: "resolution:720p" }],
+        ],
+      },
+      {
+        edit: async () => {
+          throw new Error("edit failed");
+        },
+        send: async () => {
+          throw new Error("send failed");
+        },
+        onFallbackFailure: (editError, sendError) =>
+          failures.push([editError.message, sendError.message]),
+      },
+      { forceDeliver: true, required: true },
+    ),
+    /Could not deliver the required Telegram status update/u,
+  );
+
+  assert.deepEqual(failures, [["edit failed", "send failed"]]);
+});
+
 test("serializes status edits so a replacement ID is used by the next update", async () => {
   const state = makeState();
   const edits = [];
