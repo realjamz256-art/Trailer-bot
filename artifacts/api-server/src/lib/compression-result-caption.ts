@@ -2,6 +2,7 @@ const MAX_SOURCE_URL_CAPTION_LENGTH = 800;
 
 export function buildCompressionResultCaption(
   caption: string,
+  fileName: string,
   sourceUrl?: string,
   removedSceneSeconds?: number,
 ): string {
@@ -19,5 +20,12 @@ export function buildCompressionResultCaption(
       ? `Removed ${removedSceneSeconds.toFixed(1)} seconds of frozen/blank scenes`
       : null;
 
-  return [caption, cleaningNote, sourceReference].filter(Boolean).join("\n");
+  return [
+    `Compressed video: ${fileName}`,
+    caption,
+    cleaningNote,
+    sourceReference,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

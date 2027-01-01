@@ -2800,6 +2800,7 @@ async function runCompressionJob(
         height: result.height,
         caption: buildCompressionResultCaption(
           `Compressed to ${result.width}×${result.height} · original ${formatBytes(pending.fileSize)} → ${formatBytes(result.outputBytes)}`,
+          path.basename(result.outputPath),
           pending.sourceUrl,
           result.removedSceneSeconds,
         ),
