@@ -188,9 +188,7 @@ test("required delivery rejects when edit and fallback send both fail", async ()
       state,
       "Video ready · choose a resolution",
       {
-        inline_keyboard: [
-          [{ text: "720p", callback_data: "resolution:720p" }],
-        ],
+        inline_keyboard: [[{ text: "720p", callback_data: "resolution:720p" }]],
       },
       {
         edit: async () => {

@@ -135,7 +135,9 @@ export function queueTelegramStatusUpdate(
     })
     .then((delivered) => {
       if (options?.required && !delivered) {
-        throw new Error("Could not deliver the required Telegram status update.");
+        throw new Error(
+          "Could not deliver the required Telegram status update.",
+        );
       }
       return delivered;
     });
