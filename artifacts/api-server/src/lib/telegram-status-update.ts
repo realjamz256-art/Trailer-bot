@@ -1,4 +1,4 @@
-export type TelegramStatusMessageState = {
+.export type TelegramStatusMessageState = {
   chatId: number;
   sourceMessageId: number;
   statusMessageId?: number;
@@ -7,6 +7,15 @@ export type TelegramStatusMessageState = {
   statusCompleted?: boolean;
   statusFallbackSent?: boolean;
   durableJobId?: string;
+};
+
+export type TelegramStatusUpdateOptions = {
+  /**
+   * When true, still attempt a send() fallback even if statusFallbackSent is
+   * already true. Use for critical ready-state messages that must deliver
+   * resolution buttons.
+   */
+  forceDeliver?: boolean;
 };
 
 type TelegramStatusMessage = {
@@ -48,6 +57,7 @@ export function queueTelegramStatusUpdate(
   text: string,
   replyMarkup: Record<string, unknown> | undefined,
   handlers: TelegramStatusUpdateHandlers,
+  options?: TelegramStatusUpdateOptions,
 ): Promise<boolean> {
   const update = (state.statusUpdateQueue ?? Promise.resolve())
     .catch(() => undefined)
@@ -78,7 +88,8 @@ export function queueTelegramStatusUpdate(
         );
       } catch (editError) {
         handlers.onEditFailure?.(editError);
-        if (state.statusFallbackSent) return false;
+        // Progress updates: only one fallback. Ready-state can force another.
+        if (state.statusFallbackSent && !options?.forceDeliver) return false;
 
         try {
           const replacement = await handlers.send(
