@@ -73,8 +73,11 @@ import {
   InvalidTelegramWebhookUpdateError,
 } from "./telegram-webhook";
 import {
+  extractTelegramMessageUrls,
+  type TelegramMessageEntity,
+} from "./telegram-message-links";
+import {
   downloadRemoteVideo,
-  findHttpUrl,
   isZipArchiveFile,
   isZipArchiveUrl,
   RemoteVideoDownloadError,
@@ -166,7 +169,9 @@ type TelegramMessage = {
   chat: TelegramChat;
   from?: TelegramUser;
   text?: string;
+  entities?: TelegramMessageEntity[];
   caption?: string;
+  caption_entities?: TelegramMessageEntity[];
   reply_to_message?: { message_id: number };
   video?: TelegramFile;
   document?: TelegramFile;
@@ -223,6 +228,20 @@ function isTelegramFile(value: unknown): value is TelegramFile {
   );
 }
 
+function isTelegramMessageEntity(
+  value: unknown,
+): value is TelegramMessageEntity {
+  return (
+    isRecord(value) &&
+    typeof value.type === "string" &&
+    Number.isSafeInteger(value.offset) &&
+    Number(value.offset) >= 0 &&
+    Number.isSafeInteger(value.length) &&
+    Number(value.length) > 0 &&
+    (value.url === undefined || typeof value.url === "string")
+  );
+}
+
 function isTelegramMessage(value: unknown): value is TelegramMessage {
   if (
     !isRecord(value) ||
@@ -232,7 +251,13 @@ function isTelegramMessage(value: unknown): value is TelegramMessage {
     (value.chat.type !== undefined && typeof value.chat.type !== "string") ||
     (value.from !== undefined && !isTelegramUser(value.from)) ||
     (value.text !== undefined && typeof value.text !== "string") ||
-    (value.caption !== undefined && typeof value.caption !== "string")
+    (value.caption !== undefined && typeof value.caption !== "string") ||
+    (value.entities !== undefined &&
+      (!Array.isArray(value.entities) ||
+        !value.entities.every(isTelegramMessageEntity))) ||
+    (value.caption_entities !== undefined &&
+      (!Array.isArray(value.caption_entities) ||
+        !value.caption_entities.every(isTelegramMessageEntity)))
   ) {
     return false;
   }
@@ -354,6 +379,7 @@ let activeJob: ActiveJob | null = null;
 let activeJobTask: Promise<void> | null = null;
 let compressionStartInProgress = false;
 let compressionStartTask: Promise<void> | null = null;
+let pendingVideoPreparationSlots = 0;
 let pollingTask: Promise<void> | null = null;
 let pollingAbortController: AbortController | null = null;
 let webhookProcessingQueue: Promise<void> = Promise.resolve();
@@ -408,7 +434,7 @@ function updateRedisJobState(): void {
       compressionQueue.size,
       activeJob?.videoId ?? "",
       activeJob?.progressPercent ?? 0,
-      preparingVideos.size,
+      preparingVideos.size + pendingVideoPreparationSlots,
       pendingVideos.size,
     )
     .catch((error: unknown) => {
@@ -858,7 +884,7 @@ function outstandingVideoCount(): number {
     ...(recoveredActiveJob ? [recoveredActiveJob.pending.id] : []),
   ]);
   if (activeJob) ids.add(activeJob.videoId);
-  return ids.size;
+  return ids.size + pendingVideoPreparationSlots;
 }
 
 function canPrepareAnotherVideo(
@@ -875,6 +901,42 @@ function canPrepareAnotherVideo(
     return false;
   }
   return true;
+}
+
+async function prepareMessageUrls(
+  message: TelegramMessage,
+  urls: string[],
+): Promise<void> {
+  for (const url of urls) {
+    if (stopping) return;
+    const source = findTikTokUrl(url) ? "tiktok" : "url";
+    try {
+      await prepareVideoFromUrl(message, url, source);
+    } catch (error) {
+      const isTikTok = source === "tiktok";
+      recordMonitoringError(
+        error,
+        isTikTok ? "tiktok-preparation" : "link-preparation",
+      );
+      logger.warn(
+        {
+          code: errorName(error),
+          updateType: isTikTok ? "tiktok_url" : "video_url",
+        },
+        isTikTok
+          ? "Could not prepare a TikTok link"
+          : "Could not prepare a linked video",
+      );
+      await sendMessage(
+        message.chat.id,
+        isTikTok
+          ? tiktokFailureMessage(error)
+          : publicVideoFailureMessage(error, getVideoSiteName(url)),
+        undefined,
+        message.message_id,
+      ).catch(() => undefined);
+    }
+  }
 }
 
 function trackedJobArtifactPaths(): string[] {
@@ -1083,15 +1145,27 @@ async function prepareVideo(
     );
     return;
   }
+
   const sourceFingerprint = uploadFingerprint(file);
-  if (
-    !(await tryReserveVideoSubmission(
+  pendingVideoPreparationSlots += 1;
+  let submissionReserved = false;
+  try {
+    submissionReserved = await tryReserveVideoSubmission(
       message.chat.id,
       userId,
       message.message_id,
       sourceFingerprint,
-    ))
-  ) {
+    );
+  } finally {
+    pendingVideoPreparationSlots -= 1;
+  }
+  if (!submissionReserved) return;
+  if (stopping) {
+    await getRedisBotService().releaseDuplicate(
+      message.chat.id,
+      userId,
+      sourceFingerprint,
+    );
     return;
   }
 
@@ -1328,14 +1402,25 @@ async function prepareVideoFromUrl(
   const sourceFingerprint = zipUrl ? undefined : urlFingerprint(url);
 
   if (!canPrepareAnotherVideo(message.chat.id, message.message_id)) return;
-  if (
-    !(await tryReserveVideoSubmission(
+  pendingVideoPreparationSlots += 1;
+  let submissionReserved = false;
+  try {
+    submissionReserved = await tryReserveVideoSubmission(
       message.chat.id,
       userId,
       message.message_id,
       sourceFingerprint,
-    ))
-  ) {
+    );
+  } finally {
+    pendingVideoPreparationSlots -= 1;
+  }
+  if (!submissionReserved) return;
+  if (stopping) {
+    await getRedisBotService().releaseDuplicate(
+      message.chat.id,
+      userId,
+      sourceFingerprint,
+    );
     return;
   }
 
@@ -1835,6 +1920,14 @@ async function handleMessage(
   updateId: number,
 ): Promise<void> {
   const text = message.text?.trim();
+  const messageUrls = extractTelegramMessageUrls({
+    text: message.text,
+    entities: message.entities,
+    caption: message.caption,
+    captionEntities: message.caption_entities,
+    includeCaption:
+      !message.video && !(message.document && isVideoFile(message.document)),
+  });
   const userId = message.from?.id;
   const replyState = pendingInboxReplies.get(message.chat.id);
   if (
@@ -2216,41 +2309,8 @@ async function handleMessage(
     return;
   }
 
-  const tiktokUrl = text ? findTikTokUrl(text) : null;
-  if (tiktokUrl) {
-    void prepareVideoFromUrl(message, tiktokUrl, "tiktok").catch(
-      (error: unknown) => {
-        recordMonitoringError(error, "tiktok-preparation");
-        logger.warn(
-          { code: errorName(error), updateType: "tiktok_url" },
-          "Could not prepare a TikTok link",
-        );
-        void sendMessage(
-          message.chat.id,
-          tiktokFailureMessage(error),
-          undefined,
-          message.message_id,
-        ).catch(() => undefined);
-      },
-    );
-    return;
-  }
-
-  const videoUrl = text ? findHttpUrl(text) : null;
-  if (videoUrl) {
-    void prepareVideoFromUrl(message, videoUrl).catch((error: unknown) => {
-      recordMonitoringError(error, "link-preparation");
-      logger.warn(
-        { code: errorName(error), updateType: "video_url" },
-        "Could not prepare a linked video",
-      );
-      void sendMessage(
-        message.chat.id,
-        publicVideoFailureMessage(error, getVideoSiteName(videoUrl)),
-        undefined,
-        message.message_id,
-      ).catch(() => undefined);
-    });
+  if (messageUrls.length > 0) {
+    void prepareMessageUrls(message, messageUrls);
     return;
   }
 
