@@ -142,6 +142,42 @@ test("does not send repeated replacements when edits keep failing", async () => 
   assert.equal(resumedState.statusFallbackSent, true);
 });
 
+test("forceDeliver sends another fallback after statusFallbackSent", async () => {
+  const state = makeState();
+  state.statusFallbackSent = true;
+  const sends = [];
+  const keyboard = {
+    inline_keyboard: [[{ text: "720p", callback_data: "resolution:720p" }]],
+  };
+
+  const delivered = await queueTelegramStatusUpdate(
+    state,
+    "Video ready · choose a resolution",
+    keyboard,
+    {
+      edit: async () => {
+        throw new Error("edit failed");
+      },
+      send: async (...args) => {
+        sends.push(args);
+        return { message_id: 901 };
+      },
+    },
+    { forceDeliver: true },
+  );
+
+  assert.equal(delivered, true);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0], [
+    123,
+    "Video ready · choose a resolution",
+    keyboard,
+    456,
+  ]);
+  assert.equal(state.statusMessageId, 901);
+  assert.equal(state.statusFallbackSent, true);
+});
+
 test("serializes status edits so a replacement ID is used by the next update", async () => {
   const state = makeState();
   const edits = [];
