@@ -306,6 +306,7 @@ function isTelegramUpdate(value: unknown): value is TelegramUpdate {
 type PendingVideo = PersistedPendingVideo & {
   statusUpdateQueue?: Promise<void>;
   statusCompleted?: boolean;
+  durableJobId?: string;
 };
 
 type PreparingVideo = {
@@ -322,6 +323,8 @@ type PreparingVideo = {
   statusMessageIds: number[];
   statusUpdateQueue?: Promise<void>;
   statusCompleted?: boolean;
+  statusFallbackSent?: boolean;
+  durableJobId?: string;
   startedAt: number;
   cancelled: boolean;
   abortController?: AbortController;
@@ -458,6 +461,9 @@ function durableVideoJob(
     filePath: pending.filePath,
     statusMessageId: pending.statusMessageId,
     statusMessageIds: [...pending.statusMessageIds],
+    ...(pending.statusFallbackSent === undefined
+      ? {}
+      : { statusFallbackSent: pending.statusFallbackSent }),
     expiresAt: pending.expiresAt,
     sourceWidth: pending.sourceWidth,
     sourceHeight: pending.sourceHeight,
@@ -775,12 +781,30 @@ function updateVideoStatus(
   text: string,
   replyMarkup?: Record<string, unknown>,
 ): Promise<boolean> {
+  const fallbackWasSent = status.statusFallbackSent === true;
   return queueTelegramStatusUpdate(
     status,
     text,
     replyMarkup,
     telegramStatusHandlers(status),
-  );
+  ).then(async (delivered) => {
+    if (!fallbackWasSent && status.statusFallbackSent) {
+      const durableJobId = status.durableJobId;
+      const statusMessageId = status.statusMessageId;
+      if (durableJobId && statusMessageId != null) {
+        await getRedisBotService()
+          .markDurableJobStatusFallbackSent(
+            durableJobId,
+            statusMessageId,
+            status.statusMessageIds,
+          )
+          .catch((error: unknown) =>
+            reportMonitoringFailure(error, "status fallback persistence"),
+          );
+      }
+    }
+    return delivered;
+  });
 }
 
 function finishVideoStatus(
@@ -1005,7 +1029,10 @@ async function restoreDurableVideoJobs(): Promise<void> {
   const retainedReservations = new Set<string>();
 
   for (const job of jobs) {
-    const pending = job.pending;
+    const pending: PendingVideo = {
+      ...job.pending,
+      durableJobId: job.id,
+    };
     const safePath =
       isWithinDirectory(pending.filePath, BOT_API_DATA_DIR) ||
       isWithinDirectory(pending.filePath, JOBS_DIR);
@@ -1172,6 +1199,7 @@ async function prepareVideo(
   const id = randomUUID();
   const preparation: PreparingVideo = {
     id,
+    durableJobId: id,
     key,
     chatId: message.chat.id,
     sourceMessageId: message.message_id,
@@ -1331,6 +1359,8 @@ async function prepareVideo(
       statusMessageId: preparation.statusMessageId ?? status.message_id,
       statusMessageIds: preparation.statusMessageIds,
       statusUpdateQueue: preparation.statusUpdateQueue,
+      statusFallbackSent: preparation.statusFallbackSent,
+      durableJobId: id,
       expiresAt: Date.now() + PENDING_TTL_MS,
       durationSeconds: sourceInfo.durationSeconds,
       sourceWidth: sourceInfo.width,
@@ -1430,6 +1460,7 @@ async function prepareVideoFromUrl(
   const abortController = new AbortController();
   const preparation: PreparingVideo = {
     id,
+    durableJobId: id,
     key,
     chatId: message.chat.id,
     sourceMessageId: message.message_id,
@@ -1664,6 +1695,8 @@ async function prepareVideoFromUrl(
       statusMessageId: preparation.statusMessageId ?? status.message_id,
       statusMessageIds: preparation.statusMessageIds,
       statusUpdateQueue: preparation.statusUpdateQueue,
+      statusFallbackSent: preparation.statusFallbackSent,
+      durableJobId: id,
       expiresAt: Date.now() + PENDING_TTL_MS,
       durationSeconds: sourceInfo.durationSeconds,
       sourceWidth: sourceInfo.width,
@@ -2037,11 +2070,9 @@ async function handleMessage(
     await sendMessage(
       message.chat.id,
       [
-        `Send a video (up to ${videoLimits.maxTelegramUploadSizeLabel}) or a public video link (up to ${videoLimits.maxInputSizeLabel}) to compress it. Public ZIP links are returned unchanged.`,
-        "Use Status to track jobs, Cancel waiting to remove the next queued video, or Stop active to stop the current compression.",
-        "Results are returned here. Use /results to list saved videos or /resend <number> to send one again.",
-        "When enabled, the owner inbox can store your private text/captions and basic attachment details for review; avoid sending sensitive information.",
-        "Only send content you’re authorized to access. Never send cookies or other sensitive information.",
+        `Send a video (up to ${videoLimits.maxTelegramUploadSizeLabel}) or public link (up to ${videoLimits.maxInputSizeLabel}), then choose a resolution.`,
+        "Use Cancel waiting or Stop active to cancel only your own jobs. Use /results to find saved videos.",
+        "When enabled, the bot owner can review private messages and captions. Don’t send sensitive information or content you aren’t authorized to access.",
       ].join("\n"),
       telegramBotMenuKeyboard(
         isOwnerInboxChat(message.chat.type, message.chat.id),

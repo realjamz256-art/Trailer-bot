@@ -13,12 +13,19 @@ const pending = {
   filePath: "/data/jobs/video.mp4",
   statusMessageId: 31,
   statusMessageIds: [31],
+  statusFallbackSent: true,
   expiresAt: 100_000,
   sourceWidth: 1920,
   sourceHeight: 1080,
 };
 
 test("parses ready and queued durable jobs", () => {
+  assert.equal(
+    parseDurableVideoJob(
+      JSON.stringify({ id: "job-1", order: 1, state: "ready", pending }),
+    )?.pending.statusFallbackSent,
+    true,
+  );
   assert.equal(
     parseDurableVideoJob(
       JSON.stringify({ id: "job-1", order: 1, state: "ready", pending }),
@@ -49,6 +56,17 @@ test("rejects malformed or inconsistent durable jobs", () => {
         state: "active",
         pending,
         resolution: { label: "720p", maxWidth: 7680, maxHeight: 720 },
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseDurableVideoJob(
+      JSON.stringify({
+        id: "job-1",
+        order: 1,
+        state: "ready",
+        pending: { ...pending, statusFallbackSent: "yes" },
       }),
     ),
     null,

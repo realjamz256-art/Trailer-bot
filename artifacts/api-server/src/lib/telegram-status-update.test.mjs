@@ -100,7 +100,7 @@ test("posts one replied fallback, removes the old status, and edits the replacem
   assert.deepEqual(state.statusMessageIds, [900]);
 });
 
-test("does not flood with repeated replacement messages when edits keep failing", async () => {
+test("does not send repeated replacements when edits keep failing", async () => {
   const state = makeState();
   const sends = [];
   const removed = [];
@@ -121,8 +121,13 @@ test("does not flood with repeated replacement messages when edits keep failing"
     undefined,
     handlers,
   );
+  const resumedState = {
+    ...state,
+    statusMessageIds: [...state.statusMessageIds],
+    statusFallbackSent: state.statusFallbackSent,
+  };
   const secondDelivered = await queueTelegramStatusUpdate(
-    state,
+    resumedState,
     "Second progress",
     undefined,
     handlers,
@@ -132,8 +137,9 @@ test("does not flood with repeated replacement messages when edits keep failing"
   assert.equal(secondDelivered, false);
   assert.deepEqual(sends, [[123, "First progress", undefined, 456]]);
   assert.deepEqual(removed, [[123, 789]]);
-  assert.equal(state.statusMessageId, 900);
-  assert.deepEqual(state.statusMessageIds, [900]);
+  assert.equal(resumedState.statusMessageId, 900);
+  assert.deepEqual(resumedState.statusMessageIds, [900]);
+  assert.equal(resumedState.statusFallbackSent, true);
 });
 
 test("serializes status edits so a replacement ID is used by the next update", async () => {

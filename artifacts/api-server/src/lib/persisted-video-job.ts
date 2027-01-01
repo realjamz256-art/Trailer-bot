@@ -13,6 +13,7 @@ export type PersistedPendingVideo = {
   filePath: string;
   statusMessageId: number;
   statusMessageIds: number[];
+  statusFallbackSent?: boolean;
   expiresAt: number;
   durationSeconds?: number;
   sourceWidth: number;
@@ -56,6 +57,8 @@ export function parseDurableVideoJob(value: string): DurableVideoJob | null {
     !isSafeInteger(pending.statusMessageId) ||
     !Array.isArray(pending.statusMessageIds) ||
     !pending.statusMessageIds.every(isSafeInteger) ||
+    (pending.statusFallbackSent !== undefined &&
+      typeof pending.statusFallbackSent !== "boolean") ||
     !isSafeInteger(pending.expiresAt) ||
     !isSafeInteger(pending.sourceWidth) ||
     !isSafeInteger(pending.sourceHeight) ||
@@ -86,6 +89,9 @@ export function parseDurableVideoJob(value: string): DurableVideoJob | null {
       filePath: pending.filePath,
       statusMessageId: pending.statusMessageId,
       statusMessageIds: pending.statusMessageIds,
+      ...(pending.statusFallbackSent === undefined
+        ? {}
+        : { statusFallbackSent: pending.statusFallbackSent }),
       expiresAt: pending.expiresAt,
       sourceWidth: pending.sourceWidth,
       sourceHeight: pending.sourceHeight,

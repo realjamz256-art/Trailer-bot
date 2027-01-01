@@ -6,6 +6,7 @@ export type TelegramStatusMessageState = {
   statusUpdateQueue?: Promise<void>;
   statusCompleted?: boolean;
   statusFallbackSent?: boolean;
+  durableJobId?: string;
 };
 
 type TelegramStatusMessage = {

@@ -320,6 +320,24 @@ export class RedisBotService {
     await this.#client.hDel(DURABLE_VIDEO_JOBS_KEY, id);
   }
 
+  async markDurableJobStatusFallbackSent(
+    id: string,
+    statusMessageId: number,
+    statusMessageIds: number[],
+  ): Promise<void> {
+    const stored = await this.#client.hGet(DURABLE_VIDEO_JOBS_KEY, id);
+    if (!stored) return;
+    const job = parseDurableVideoJob(stored);
+    if (!job) {
+      await this.#client.hDel(DURABLE_VIDEO_JOBS_KEY, id);
+      return;
+    }
+    job.pending.statusFallbackSent = true;
+    job.pending.statusMessageId = statusMessageId;
+    job.pending.statusMessageIds = statusMessageIds;
+    await this.#client.hSet(DURABLE_VIDEO_JOBS_KEY, id, JSON.stringify(job));
+  }
+
   async getPollingOffset(): Promise<number> {
     const value = Number(await this.#client.get(POLLING_OFFSET_KEY));
     return Number.isSafeInteger(value) && value >= 0 ? value : 0;
