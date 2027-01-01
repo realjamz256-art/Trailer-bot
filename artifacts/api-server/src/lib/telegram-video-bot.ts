@@ -2727,7 +2727,7 @@ async function runCompressionJob(
 
     await updateVideoStatus(pending, job.statusText).catch(() => undefined);
 
-    let lastUpdatePercent = -10;
+    let lastUpdatePercent = 0;
     let lastMessageAt = Date.now();
     const result = await compressVideo({
       inputPath,
@@ -2756,7 +2756,7 @@ async function runCompressionJob(
           job.attemptStartedAt = now;
           job.progressPercent = 0;
           job.etaDeadlineAt = null;
-          lastUpdatePercent = -10;
+          lastUpdatePercent = 0;
         }
         job.progressPercent = Math.min(99, Math.floor(progress.fraction * 100));
         const attemptElapsedSeconds = (now - job.attemptStartedAt) / 1_000;
@@ -2768,7 +2768,8 @@ async function runCompressionJob(
           remainingSeconds == null ? null : now + remainingSeconds * 1_000;
         job.statusText = describeCompressionStatus(job);
         if (
-          job.progressPercent >= lastUpdatePercent + 10 ||
+          (job.progressPercent > lastUpdatePercent &&
+            now - lastMessageAt >= 1_000) ||
           now - lastMessageAt >= 15_000
         ) {
           lastUpdatePercent = job.progressPercent;
@@ -2783,10 +2784,20 @@ async function runCompressionJob(
       throw new VideoProcessingError("Compression was cancelled.", "cancelled");
     }
 
-    await updateVideoStatus(
-      pending,
-      `Compression finished (${result.width}×${result.height}). Original: ${formatBytes(pending.fileSize)} · compressed: ${formatBytes(result.outputBytes)}.${result.removedSceneSeconds ? ` Removed ${result.removedSceneSeconds.toFixed(1)} seconds of frozen/blank scenes.` : ""} Sending it to Telegram...`,
-    );
+    job.progressPercent = 100;
+    job.etaDeadlineAt = Date.now();
+    const completionDetails = [
+      `Compression complete (${result.width}×${result.height}); original ${formatBytes(pending.fileSize)} · compressed ${formatBytes(result.outputBytes)}.`,
+      result.removedSceneSeconds
+        ? `Removed ${result.removedSceneSeconds.toFixed(1)} seconds of frozen/blank scenes.`
+        : null,
+      "Sending the video to Telegram...",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    job.statusText = `${describeCompressionStatus(job)} ${completionDetails}`;
+    updateBotJobState();
+    await updateVideoStatus(pending, job.statusText);
 
     const sentMessage = await telegramCall<TelegramMessage>(
       "sendVideo",
@@ -2800,6 +2811,7 @@ async function runCompressionJob(
         height: result.height,
         caption: buildCompressionResultCaption(
           `Compressed to ${result.width}×${result.height} · original ${formatBytes(pending.fileSize)} → ${formatBytes(result.outputBytes)}`,
+          path.basename(result.outputPath),
           pending.sourceUrl,
           result.removedSceneSeconds,
         ),
